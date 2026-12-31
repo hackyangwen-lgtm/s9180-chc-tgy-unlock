@@ -201,8 +201,11 @@ Android comes back with `ro.boot.bootloader=S9180ZHS4CXG2` and the OEM unlocking
 
 ### Step 6 — Device Unlock Mode (the real unlock) / 进入设备解锁模式（真正解锁）
 
-> **Key point that confused us first:** the blue screen with three lines is **Download (Odin) mode**. The *yellow warning* screen is the actual bootloader-unlock confirmation.
+> **Key point that confused us first:** the **blue three-line screen** is a **pre-download-mode chooser** (the page *before* Download/Odin mode). It is not Download mode itself and not the unlock screen. The **yellow warning** screen that follows is the actual bootloader-unlock confirmation.
 >
+> * On the blue screen, **Volume Up and Volume Down choose the branch**:
+>   * **Long-press Volume Up** → **Device unlock mode** (unlock flow → yellow warning → confirm → wipe)
+>   * **Volume Down / Continue** → **proceed into Download (Odin) mode**
 > * If you press **Power + Volume Down for 7 s** during boot you land on a **red "SS RDX (without Token) — User Preset keys for 7 sec"** screen. That is Samsung's RDX/upload (crash-dump) mode, **not** the unlock mode. Exit with **Volume Down + Power for ~3 s**.
 > * `adb reboot bootloader` / KernelSU "reboot to bootloader" does nothing useful on Samsung (there is no fastboot); the phone just reboots to Android (`ro.boot.bootreason=bootloader`). Use the physical keys.
 
@@ -211,10 +214,10 @@ Steps that worked:
 1. **Power off** the phone completely.
 2. Unplug the USB cable and **wait ~10 seconds**.
 3. Press and hold **Volume Up + Volume Down together**, then **plug in the USB cable** to the PC.
-4. A **blue screen** appears with three lines:
-   - Volume Up (short press): **Continue** → normal Download mode
-   - **Long-press Volume Up**: **Device unlock mode**  ← this is what we need
-   - Volume Down: Cancel (reboot)
+4. A **blue screen with three lines** appears (pre-download chooser):
+   - **Long-press Volume Up**: enter **Device unlock mode** (the unlock flow)  ← this is what we need
+   - **Volume Down / Continue**: proceed to normal **Download (Odin) mode**
+   - (Volume Up/Down are used to select the branch on this menu)
 5. **Long-press Volume Up** → confirmation → **yellow warning screen** (this wipes all data) → confirm.
 6. The phone erases userdata, reboots into Android (setup wizard / launcher). First boot takes a few minutes.
 
@@ -284,7 +287,7 @@ XBL → 写入 uefi 分区的 TGY S9180ZHS4CXG2 UEFI（带 QuestLoadDebugToolsFv
     → 读取 toolsfv 分区中未签名的外层 FV → 我们的 DXE driver
     → driver 挂载内嵌的 TGY CXG2 LinuxLoader FV（GUID 046fae99…）
     → 带旧版 OEM 解锁门的 LinuxLoader → 开发者选项出现 OEM 解锁
-    → 下载模式 → 长按音量上 → Device unlock mode → 确认
+    → 蓝色三行选择页（下载模式前置页）→ 长按音量上 → Device unlock mode → 黄色警告确认
     → 清数据 → flash.locked=0
 ```
 
@@ -353,19 +356,19 @@ Android 回来后 `ro.boot.bootloader=S9180ZHS4CXG2`，OEM 解锁开关仍在。
 **6. 进入 Device Unlock Mode（真正解锁）—— 关键操作**
 
 > ⚠️ 我们先踩过的坑：
+> - **三行蓝屏是“下载模式的前置选择页”**，它本身既不是下载模式也不是解锁界面；在这个界面上 **音量上/音量下是选择分支用的**：**长按音量上 → 进入解锁流程（Device unlock mode）**；**按音量下 → 继续进入下载（Odin）模式**。黄色警告界面才是解锁确认。
 > - 开机时同时按住 **电源 + 音量下 7 秒** 会进入红色 **“SS RDX (without Token) — User Preset keys for 7 sec”** 界面。那是三星的 RDX/上传（崩溃转储）模式，**不是**解锁模式。**音量下 + 电源 3 秒**退出。
 > - `adb reboot bootloader` 或 KernelSU 的“重启到 bootloader”在三星上没用（没有 fastboot，只会普通重启回 Android）。
-> - 三行蓝屏是**下载（Odin）模式**，不是解锁界面；黄色警告界面才是解锁确认。
 
 正确步骤（实测成功）：
 
 1. 手机**完全关机**。
 2. **拔掉数据线，等约 10 秒**。
 3. 同时按住 **音量上 + 音量下**，再**插入数据线**连到电脑。
-4. 出现**蓝色界面**，三行字：
-   - 短按音量上：继续（Continue）→ 普通下载模式
-   - **长按音量上：Device unlock mode（设备解锁模式）** ← 要选这个
-   - 音量下：取消（重启）
+4. 出现**蓝色三行界面**（下载模式前置选择页）：
+   - **长按音量上：进入 Device unlock mode（设备解锁模式 → 解锁流程）** ← 要选这个
+   - **按音量下 / Continue：继续进入下载（Odin）模式**
+   - （音量上/音量下在此界面用于选择分支）
 5. **长按音量上** → 确认 → **黄色警告界面**（提示会清空数据）→ 确认。
 6. 手机清除 userdata → 重启进 Android（首次开机要几分钟）。
 
