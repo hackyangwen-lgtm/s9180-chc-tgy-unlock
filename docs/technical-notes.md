@@ -89,3 +89,33 @@ For `uefi.elf`: header at file offset `0x2e1000` = `00 00 00 00 07 00 00 00 18 0
 
 - Shared storage tar (2.53 GB), 43 third-party app APK+data tars.
 - Google account data: `accounts_ce.db`/`accounts_de.db` + sync XML, GMS/GSF/Play/Gmail/Photos/YouTube/Maps/Drive/Messages/Duo/Google app/Chrome/TTS/Authenticator data tars (88 packages) + 87 APKs, 2.78 GB, SHA-256 verified. Account list before wipe: three `@gmail.com` Google accounts (names withheld here).
+
+## 8. 2027-01-01 follow-up: Download mode, re-lock incident, permanent root
+
+### 8.1 Missing step: full `toolsfv` must be written after unlock
+
+`prepare`/`unlock` write `toolsfv_unlock.bin` (158 blocks, 647,168 B) — the minimal FV with **only** LinuxLoader, no Odin app. With it, tapping Volume Up on the blue chooser shows Download mode for a moment and the phone reboots (nothing to run). The full image `toolsfv_unlock_full.bin` (214 blocks, 876,544 B, embedded FV `0x3bf000`: LinuxLoader + Odin + Cryptest + QuestSOD + QuestUSB) restores Download/Odin mode. Writing it with root and rebooting is now documented as README Step 8 (`unlock_tgy.py with-odin`).
+
+Live check after writing (2027-01-01): `toolsfv` 2 MiB partition read back — first 876,544 B sha256 `ee759f754ea77d0184adcb104749c9c23c4b66dabaae579543e7ea0ab5a8a809` (= artifact), tail (1,220,608 B) identical to the previous minimal-image state. `uefi` `e7c1f1ae…`, `uefivarstore` `0d5dd3aa…` unchanged.
+
+### 8.2 Re-lock incident and recovery
+
+Using the KernelSU manager's "reboot to download mode" option (instead of the physical blue-chooser keys) made the phone reboot several times; the unlock warning screen disappeared, it fell into recovery, and after two recoveries + wipe data it came back **locked**:
+
+- `ro.boot.flash.locked=1`, `ro.boot.vbmeta.device_state=locked`, `ro.boot.verifiedbootstate=green`, `ro.boot.warranty_bit=0`
+- `ro.boot.bootloader=S9180ZHS4CXG2`, `ro.boot.ulcnt=1`, `ro.boot.bootreason=reboot,factory_reset`
+- `knox.kg.state=Prenormal` (later `Checking`, `ro.boot.kg=0x0`), `ro.boot.other.locked` empty
+- `devinfo`, `persistent`, `frp`, `steady`, `misc` were byte-identical to the pre-wipe backup (locked-state difference is not in those dumps); `/proc/last_kmsg` showed `IsUnlocked : (0)`, `VB2: boot state: green(0)`, `[KG]KGstate = 1`, `GetUnlockCount : (1)` — i.e. the bootloader was running the unlocked-capable CXG2 LinuxLoader but the device was locked again.
+
+Recovery: installed DirtyFrag (`df.root`) + KernelSU manager (`me.weishu.kernelsu`) from the backup, pressed "开始授权" in DirtyFrag → `su` returned `uid=0 context=u:r:ksu:s0`. Re-ran `adb reboot user_quefi_quest`; the OEM unlocking toggle appeared in Developer options once `knox.kg.state` moved `Prenormal → Checking`; enabled it; blue chooser → **long-press Volume Up** → yellow warning → confirm → wipe. Then wrote full `toolsfv` (8.1) and rebooted. Result: `flash.locked=0`, `vbmeta.device_state=unlocked`, `verifiedbootstate=orange`, `ulcnt=2`.
+
+> Note: `ro.boot.ulcnt` incremented to 2 and `ro.boot.kg` changed to `0x6` after the second unlock; `ro.boot.warranty_bit` was still 0 until Magisk was flashed.
+
+### 8.3 Permanent root: Magisk v31.1 on `init_boot`
+
+- Device is Android 16 GKI: ramdisk is in `init_boot` (8 MiB), `boot.img` is kernel-only. Stock `init_boot` sha256 `8a0cca18…`; stock `boot.img` sha256 `9640778e…`.
+- Patched with official Magisk v31.1 `boot_patch.sh` + ARM64 `magiskboot` (run on the phone). Output `init_boot_magisk.img` 8,388,608 B sha256 `b86740e8…`; header differs from stock only in `ramdisk_size` (1747593 → 1326116); ramdisk contains Magisk `init`, `overlay.d/sbin/magisk.xz`, `init-ld.xz`, `.backup`; config `KEEPVERITY=false KEEPFORCEENCRYPT=false RECOVERYMODE=false PREINITDEVICE=sda33 SHA1=0238a2ac…`.
+- AP rebuilt like Magisk's `TarProcessor`: `boot.img` stock uncompressed, `init_boot.img` patched uncompressed, `userdata.img.lz4` skipped, others byte-identical, MD5 trailer appended and verified.
+- Flashed the slim AP (`init_boot.img` only, 8.39 MB) via Odin AP slot, then wiped data. Final state: `ro.boot.flash.locked=0`, `vbmeta.device_state=unlocked`, `verifiedbootstate=orange`, `ulcnt=2`, `warranty_bit=1`, `ro.boot.bootloader=S9180ZHS4CXG2`, `ro.build.display.id=BP4A.251205.006.S9180ZHS8FZF5`.
+- Magisk `31.1:MAGISK:R` (31100), `magiskd` running, `/product/bin/su` present; `su -c id` → `uid=0(root) gid=0(root) context=u:r:magisk:s0` **after a normal `adb reboot`** (no DirtyFrag needed). `init_boot` partition sha256 `b86740e8…`, `uefi` `e7c1f1ae…`, `uefivarstore` `0d5dd3aa…`, `toolsfv` first 214 blocks `ee759f75…`.
+- First `su` right after install may print `Permission denied` until the Magisk Superuser entry for `com.android.shell` is granted in the app.

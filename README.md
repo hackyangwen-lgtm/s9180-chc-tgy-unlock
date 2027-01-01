@@ -18,9 +18,11 @@
 | `ro.boot.flash.locked` | **`0`** ✅ |
 | `ro.boot.vbmeta.device_state` | **`unlocked`** ✅ |
 | `ro.boot.verifiedbootstate` | `orange` (expected after unlock) |
-| `ro.boot.ulcnt` | `1` |
-| `ro.boot.warranty_bit` | `0` (the unlock itself did not blow the Knox fuse; flashing unsigned images later will) |
+| `ro.boot.ulcnt` | `1` right after unlock; `2` after the second unlock on 2027-01-01 |
+| `ro.boot.warranty_bit` | `0` (the unlock itself did not blow the Knox fuse); becomes `1` after flashing the Magisk-patched `init_boot` |
 | `ro.boot.bootreason` | `reboot,factory_reset` (unlock wipes userdata) |
+| `toolsfv` | **must be restored to the full image (`toolsfv_unlock_full.bin`, 214 blocks) after unlock** — the minimal image has no Odin app, so Download mode flashes and immediately reboots (see Step 8) |
+| Root | Magisk `31.1 (31100)` patched `init_boot` (see Step 9); `su -c id` → `uid=0(root) … context=u:r:magisk:s0`, survives reboot |
 
 **Verified on real hardware**: one SM-S9180 (serial logged in private notes). After the process the phone booted Android with `flash.locked=0` and an orange verified-boot state.
 
@@ -229,12 +231,41 @@ Steps that worked:
 adb shell getprop ro.boot.flash.locked            # 0
 adb shell getprop ro.boot.vbmeta.device_state     # unlocked
 adb shell getprop ro.boot.verifiedbootstate       # orange
-adb shell getprop ro.boot.ulcnt                   # 1
-adb shell getprop ro.boot.warranty_bit            # 0
+adb shell getprop ro.boot.ulcnt                   # 1 (2 after the second unlock)
+adb shell getprop ro.boot.warranty_bit            # 0 (becomes 1 after flashing Magisk-patched init_boot)
 adb shell getprop ro.boot.bootloader              # S9180ZHS4CXG2
 ```
 
-After unlock the user APKs are gone (including DirtyFrag/KSU). The phone is now unlocked; install Magisk-patched boot or another root solution if you want permanent root (not covered here). **Do not** flash stock FZF5 `BL`/`uefi`/`abl`/`toolsfv`/`uefivarstore`/`param`/`logfs` and do not install OTAs while using this chain — reading upstream notes: that loses the chain and may re-lock/soft-brick.
+After unlock the user APKs are gone (including DirtyFrag/KSU). The phone is now unlocked; **continue with Step 8** to restore Download mode (full `toolsfv`) and Step 9 for permanent Magisk root. **Do not** flash stock FZF5 `BL`/`uefi`/`abl`/`toolsfv`/`uefivarstore`/`param`/`logfs` and do not install OTAs while using this chain — reading upstream notes: that loses the chain and may re-lock/soft-brick.
+
+### Step 8 — Restore full `toolsfv` so Download/Odin mode works again / 写回完整版 toolsfv，恢复下载模式
+
+> **This step was missing from the first write-up.** `prepare`/`unlock` write the **minimal** `toolsfv_unlock.bin` (158 blocks, LinuxLoader only, **no Odin app**). On that image, tapping Volume Up on the blue chooser enters Download mode for a split second and the phone immediately reboots. After unlock, write the **full** image back:
+
+```bash
+# root required (DirtyFrag + KernelSU temp root is enough)
+adb push artifacts/toolsfv_unlock_full.bin /data/local/tmp/unlock_full_toolsfv.bin
+adb shell "su -c 'sha256sum /data/local/tmp/unlock_full_toolsfv.bin'"
+# must print ee759f754ea77d0184adcb104749c9c23c4b66dabaae579543e7ea0ab5a8a809
+adb shell "su -c 'dd if=/data/local/tmp/unlock_full_toolsfv.bin of=/dev/block/by-name/toolsfv bs=4096 count=214 conv=fsync'"
+adb shell "su -c 'sync'"
+# readback: first 876544 bytes must equal the file, the rest of the 2 MiB partition is preserved
+adb exec-out "su -c 'dd if=/dev/block/by-name/toolsfv bs=4096 count=512 2>/dev/null'" > toolsfv_after.img
+adb reboot
+```
+
+`python tools/unlock_tgy.py with-odin` does the same (it checks `flash.locked=0`, `vbmeta.device_state=unlocked`, `param[0:4]=0` first, backs up and verifies the readback). After the reboot, tapping Volume Up on the blue chooser enters real Download/Odin mode (full TGY CXG2 FV with LinuxLoader + Odin + Cryptest + QuestSOD + QuestUSB).
+
+### Step 9 — Permanent root with Magisk (optional) / 永久 root（Magisk，可选）
+
+1. Patch `init_boot.img` from the AP package with Magisk v31.1 (the phone is Android 16 GKI: the ramdisk lives in `init_boot`, `boot.img` is kernel-only and stays untouched). Use Magisk's `boot_patch.sh` with the ARM64 `magiskboot`/`magiskinit`/`magisk`/`init-ld` from the APK; the result is an 8,388,608-byte image (header differs only in `ramdisk_size`).
+2. Rebuild the AP `tar.md5` the way Magisk's `TarProcessor` does: `boot.img.lz4` → stock uncompressed `boot.img`, `init_boot.img.lz4` → Magisk-patched uncompressed `init_boot.img`, `userdata.img.lz4` skipped, all other entries copied byte-for-byte, then append `"<md5>  <tar name>\n"`.
+3. In Odin put **only** the patched AP in the AP slot (BL/CP/CSC empty), flash, let it boot (a data wipe may be requested — accept).
+4. Install the Magisk app (v31.1). After the first boot `magiskd` is running; `adb shell su -c id` shows `uid=0(root) … context=u:r:magisk:s0` and root survives reboots. First `su` call may show `Permission denied` until the Superuser entry is granted.
+
+Flashing the unsigned `init_boot` trips the Knox warranty bit: `ro.boot.warranty_bit` becomes `1` (irreversible). The bootloader stays unlocked (`flash.locked=0`, `verifiedbootstate=orange`), `ulcnt=2`.
+
+> **Do NOT use the KernelSU "reboot to download mode" / `adb reboot bootloader` option on this chain.** It does not enter Download mode; on 2027-01-01 this triggered a boot loop, and after two reboots the phone fell into recovery and **re-locked** (`flash.locked=1`, `vbmeta.device_state=locked`, green). Recovery → wipe data did not clear it. The fix was to redo the unlock: temp root → `adb reboot user_quefi_quest` → the OEM unlocking toggle reappears (KnoxGuard `Prenormal`/`Checking` clears after a while) → enable it → blue chooser → **long-press** Volume Up → yellow warning → confirm → wipe. Then immediately write the full `toolsfv` (Step 8) so Download mode is available again.
 
 ---
 
@@ -257,6 +288,15 @@ Upstream's patcher expects `DefaultBDSBootApp=QuestUSB` in the stock varstore. T
 
 **Q: `QuestSetVariableForFVflashed : SetVariable(Warning Unknown Glyph)` — is that fatal?**
 No: it was present in every boot that reached `MountDesiredFVFromPartition returned Success`, including the successful Quest boot and the boot that showed the OEM unlocking toggle. It is `EFI_WARN_UNKNOWN_GLYPH` (status 7) from SetVariable and did not stop the flow.
+
+**Q: Why does Download mode flash for a moment and then reboot?**
+Because the minimal `toolsfv_unlock.bin` written by `prepare`/`unlock` contains only LinuxLoader — no Odin app. Tap Volume Up on the blue chooser enters Download mode, the FV has nothing to run, and the phone reboots. Write `toolsfv_unlock_full.bin` (214 blocks) as in Step 8 and reboot once; Download mode then stays up.
+
+**Q: The phone re-locked after a boot loop / recovery wipe — what now?**
+`ro.boot.flash.locked=1`, `vbmeta.device_state=locked`, `verifiedbootstate=green`, but `ro.boot.bootloader` is still `S9180ZHS4CXG2` and `ulcnt` is still `1`, so the Quest chain is intact. Redo the unlock: get temp root (DirtyFrag), run `adb reboot user_quefi_quest` (or the `prepare`/`unlock` latch), wait for the OEM unlocking toggle in Developer options, enable it, then blue chooser → **long-press Volume Up** → yellow warning → confirm. After the wipe, restore full `toolsfv` first (Step 8).
+
+**Q: After flashing Magisk, does the warranty bit change?**
+Yes: `ro.boot.warranty_bit` goes `0 → 1` (irreversible). `flash.locked` stays `0`, `verifiedbootstate` stays `orange`, and `ro.boot.ulcnt` becomes `2`.
 
 ---
 
@@ -381,12 +421,41 @@ Android 回来后 `ro.boot.bootloader=S9180ZHS4CXG2`，OEM 解锁开关仍在。
 adb shell getprop ro.boot.flash.locked            # 0
 adb shell getprop ro.boot.vbmeta.device_state     # unlocked
 adb shell getprop ro.boot.verifiedbootstate       # orange
-adb shell getprop ro.boot.ulcnt                   # 1
-adb shell getprop ro.boot.warranty_bit            # 0
+adb shell getprop ro.boot.ulcnt                   # 1（第二次解锁后为 2）
+adb shell getprop ro.boot.warranty_bit            # 0（刷 Magisk 修补的 init_boot 后变 1）
 adb shell getprop ro.boot.bootloader              # S9180ZHS4CXG2
 ```
 
-解锁后原 app（包括 DirtyFrag/KSU）已被清空；手机已是解锁状态。需要永久 root 可刷 Magisk 修补的 boot（不在本文范围）。**不要**再刷 FZF5 的 `BL`/`uefi`/`abl`/`toolsfv`/`uefivarstore`/`param`/`logfs`，不要装 OTA——会丢失这条链并可能回锁/变砖。
+解锁后原 app（包括 DirtyFrag/KSU）已被清空；手机已是解锁状态。**接着做第 8 步**写回完整版 `toolsfv` 恢复下载模式，第 9 步刷 Magisk 永久 root。**不要**再刷 FZF5 的 `BL`/`uefi`/`abl`/`toolsfv`/`uefivarstore`/`param`/`logfs`，不要装 OTA——会丢失这条链并可能回锁/变砖。
+
+**8. 写回完整版 toolsfv，恢复下载模式（原文档漏掉的关键一步）**
+
+> `prepare`/`unlock` 写的是**精简版** `toolsfv_unlock.bin`（158 块，只有 LinuxLoader，**没有 Odin app**）。所以三行蓝屏上点按音量上会“闪一下下载模式就重启”。解锁完成后必须把**完整版**写回去：
+
+```bash
+# 需要 root（DirtyFrag + KernelSU 临时 root 即可）
+adb push artifacts/toolsfv_unlock_full.bin /data/local/tmp/unlock_full_toolsfv.bin
+adb shell "su -c 'sha256sum /data/local/tmp/unlock_full_toolsfv.bin'"
+# 应为 ee759f754ea77d0184adcb104749c9c23c4b66dabaae579543e7ea0ab5a8a809
+adb shell "su -c 'dd if=/data/local/tmp/unlock_full_toolsfv.bin of=/dev/block/by-name/toolsfv bs=4096 count=214 conv=fsync'"
+adb shell "su -c 'sync'"
+# 读回 2 MiB：前 876544 字节应等于该文件，其余尾部保持不变
+adb exec-out "su -c 'dd if=/dev/block/by-name/toolsfv bs=4096 count=512 2>/dev/null'" > toolsfv_after.img
+adb reboot
+```
+
+`python tools/unlock_tgy.py with-odin` 等价（会先检查 `flash.locked=0`、`vbmeta.device_state=unlocked`、`param[0:4]=0`，备份并校验读回）。重启后点按音量上即可进入真正的 Download/Odin 模式（完整 TGY CXG2 FV：LinuxLoader + Odin + Cryptest + QuestSOD + QuestUSB）。
+
+**9. 永久 root：Magisk v31.1 修补 `init_boot`（可选）**
+
+1. 本机是 Android 16 GKI：ramdisk 在 `init_boot`（8 MiB），`boot.img` 只有 kernel 不用动。用 Magisk v31.1 的 `boot_patch.sh` + APK 内 ARM64 的 `magiskboot/magiskinit/magisk/init-ld` 在手机上修补原厂 `init_boot.img`，得到 8,388,608 字节镜像（头部只有 `ramdisk_size` 变化：1747593 → 1326116）。
+2. 按 Magisk `TarProcessor` 的逻辑重打包 AP `tar.md5`：`boot.img.lz4` → 原厂未压缩 `boot.img`，`init_boot.img.lz4` → 修补后未压缩 `init_boot.img`，跳过 `userdata.img.lz4`，其余条目逐字节拷贝，末尾追加 `"<md5>  <tar 文件名>\n"`。
+3. Odin 里**只**把修补后的 AP 放进 AP 槽（BL/CP/CSC 留空）刷入，按提示清数据后开机。
+4. 安装 Magisk v31.1 App。开机后 `magiskd` 已在运行，`adb shell su -c id` 输出 `uid=0(root) … context=u:r:magisk:s0`，**重启不掉**（不需要 DirtyFrag）。首次 `su` 若提示 `Permission denied`，在 Magisk App 的超级用户页给 `Shell` 授权即可。
+
+刷未签名的 `init_boot` 会熔断 Knox：`ro.boot.warranty_bit` 变 `1`（不可逆），`ro.boot.ulcnt` 变 `2`；`flash.locked` 仍为 `0`、`verifiedbootstate` 仍为 `orange`。
+
+> **不要在 KernelSU 管理器里点“重启到下载模式”，也不要用 `adb reboot bootloader`。** 在这条链上它进不了下载模式：2027-01-01 实测会连续重启，两次后掉进 recovery，清数据后手机**回锁**（`flash.locked=1`、`vbmeta.device_state=locked`、green）。恢复方法是重新走解锁：临时 root → `adb reboot user_quefi_quest` → 等 `knox.kg.state` 从 `Prenormal` 变 `Checking`、开发者选项出现 OEM 解锁并打开 → 三行蓝屏**长按音量上** → 黄色警告确认 → 清数据；解锁后立刻按第 8 步写回完整版 `toolsfv`。
 
 ### 常见问题（中文）
 
@@ -395,6 +464,9 @@ adb shell getprop ro.boot.bootloader              # S9180ZHS4CXG2
 - **`QuestSetVariableForFVflashed : SetVariable(Warning Unknown Glyph)`**：`EFI_WARN_UNKNOWN_GLYPH`（status 7），在所有 `MountDesiredFVFromPartition returned Success` 的启动里都出现（包括成功进入 Quest 并显示 OEM 开关的那次），不致命。
 - **为什么 varstore 和上游不一样**：上游要改 `DefaultBDSBootApp=QuestUSB`，而 TGY FZF5 的 varstore（`ea5bb583…`）根本没有这个变量；我们只对两个 active store（0x2000/0x19000）追加 `LoadAutoImageInPILFlag=1`（Samsung GUID parent + EFI_GLOBAL parent），并更新 4 个 `DStr` CRC 指针（`0xe14cf929→0x82850028`、`0xb344a968→0x6e19373d`），共改 172 字节，全部在允许范围内。
 - **区域差异会不会导致偏移不对**：UEFI 代码完全相同（内层 FV 仅差 13 字节构建串）；LinuxLoader 在 TGY/918B 间差 11% 但本流程不写 abl 分区，用的是 TGY CXG2 自己的 LinuxLoader 文件，嵌在 toolsfv 里。唯一需改的常量是驱动里内嵌 FV 长度（min 0x200000 / full 0x3bf000），已在两份 C 源码中改好并经反汇编确认（`cmp x8, #0x200, lsl #12` / `#0x3bf, lsl #12`）。
+- **为什么点按音量上进入下载模式会一闪而过然后重启？** 因为 `prepare`/`unlock` 写的是精简版 `toolsfv_unlock.bin`（只有 LinuxLoader，没有 Odin app）。按第 8 步写回 `toolsfv_unlock_full.bin`（214 块）并重启一次即可。
+- **手机回锁了怎么办？** 只要 `ro.boot.bootloader` 仍是 `S9180ZHS4CXG2`、`ulcnt` 还在，Quest 链就还在：重新拿临时 root → `adb reboot user_quefi_quest` → 打开 OEM 解锁开关 → 长按音量上确认解锁。解锁后先写完整版 `toolsfv`。
+- **刷 Magisk 后保修位变了吗？** 变了：`ro.boot.warranty_bit` 从 `0` 变 `1`（不可逆）；`flash.locked=0`、`verifiedbootstate=orange` 不变，`ro.boot.ulcnt` 变 `2`。
 
 ### 致谢
 
